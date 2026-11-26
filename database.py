@@ -1620,6 +1620,18 @@ class Database:
         conn.commit()
         conn.close()
 
+    def reschedule_booking(self, booking_id, booking_date, booking_time):
+        """Перенести запись на другой день / время (меняется только эта запись; работы и их даты - нет)"""
+        conn = self.get_connection()
+        cursor = conn.cursor()
+        try:
+            cursor.execute("UPDATE bookings SET booking_date = %s, booking_time = %s WHERE id = %s",
+                           (booking_date, booking_time, booking_id))
+            conn.commit()
+            return cursor.rowcount == 1
+        finally:
+            conn.close()
+
     def delete_booking(self, booking_id):
         """Удалить запись вместе с её нарядами (works), иначе работы остаются в зарплате мастера в "Отчётах".
         Запчасти наряда (parts) удаляются каскадом, складские позиции отвязываются от наряда."""
@@ -1801,7 +1813,7 @@ class Database:
                    c.phone,
                    b.booking_date, b.booking_time, b.status, b.created_at,
                    CONCAT(cc.car_brand, ' ', cc.car_model, ' ', cc.car_number) as car_info,
-                   b.client_id, b.car_id, b.notes, cc.vin, b.worker_id, w.full_name
+                   b.client_id, b.car_id, b.notes, cc.vin, b.worker_id, w.full_name, cc.car_number
             FROM bookings b
             LEFT JOIN clients c ON b.client_id = c.id
             LEFT JOIN client_cars cc ON b.car_id = cc.id
@@ -1827,7 +1839,8 @@ class Database:
                 "notes": row[12],
                 "car_vin": row[13] or "",
                 "worker_id": row[14],
-                "worker_name": row[15] or ""
+                "worker_name": row[15] or "",
+                "car_number": row[16] or ""
             }
         return None
 

@@ -5,10 +5,10 @@
 from datetime import date, timedelta
 
 PLATES = ["Т201ТТ799", "Т202ТТ799", "Т203ТТ799", "Т204ТТ799", "Т205ТТ799", "Т206ТТ799", "Т207ТТ799", "Т208ТТ799", "Т209ТТ799", "Т210ТТ799", "Т211ТТ799",
-          "Т212ТТ799", "Т213ТТ799", "Т214ТТ799", "Т215ТТ799", "Т216ТТ799", "Т217ТТ799", "Т218ТТ799", "Т219ТТ799"]
+          "Т212ТТ799", "Т213ТТ799", "Т214ТТ799", "Т215ТТ799", "Т216ТТ799", "Т217ТТ799", "Т218ТТ799", "Т219ТТ799", "Т220ТТ799"]
 PHONES = ["+79000000201", "+79000000202", "+79000000203", "+79000000204", "+79000000205", "+79000000206", "+79000000207",
           "+79000000208", "+79000000209", "+79000000210", "+79000000211",
-          "+79000000213", "+79000000214", "+79000000215", "+79000000216", "+79000000217", "+79000000218", "+79000000219"]
+          "+79000000213", "+79000000214", "+79000000215", "+79000000216", "+79000000217", "+79000000218", "+79000000219", "+79000000220"]
 
 
 def prepare(h):
@@ -894,3 +894,53 @@ def test_backup_not_made(h):
 
 
 TESTS += [test_backup_not_made]
+
+
+def test_booking_reschedule_rejects(h):
+    """«Перенести на другой день»: прошедший день, неверное время, то же время, закрытая запись,
+    мастер занят / не работает → предупреждение, дата и время записи не меняются"""
+    app, db = h.app, h.app.db
+    slots = h.m.booking_time_slots()
+    day = date.today() + timedelta(days=2)
+    h.booking_form("т220тт799", "Kia", "Rio", "9000000220", "Тест Перенос Нет", day=day, time=slots[0])
+    row = h.q("SELECT b.id, b.client_id, b.car_id FROM bookings b JOIN client_cars cc ON cc.id = b.car_id "
+              "WHERE cc.car_number = 'Т220ТТ799'")
+    if not h.check("запись создана", row, row):
+        return
+    booking_id = row[0][0]
+
+    def when():
+        return h.q("SELECT booking_date, booking_time, status FROM bookings WHERE id = %s", (booking_id,))[0]
+
+    start = when()
+
+    def move(new_day, time_text):
+        return lambda: app._reschedule_booking(booking_id, new_day, time_text)
+
+    h.expect_rejected("вчерашний день", move(date.today() - timedelta(days=1), slots[0]), "прошло")
+    h.expect_rejected("время «25:00»", move(day, "25:00"), "ЧЧ:ММ")
+    h.expect_rejected("пустое время", move(day, ""), "ЧЧ:ММ")
+    h.expect_rejected("то же время", move(day, slots[0]), "уже стоит")
+    h.check("после отказов дата и время те же", when() == start, (start, when()))
+
+    # Мастер: на новое время у него другая машина; в новый день - выходной
+    master = "Тест Мастер Переноса"
+    db.add_worker(master)
+    master_id = h.q("SELECT id FROM workers WHERE full_name = %s", (master,))[0][0]
+    h.q("UPDATE bookings SET worker_id = %s WHERE id = %s", (master_id, booking_id))
+    other = db.add_booking(day, slots[-1], row[0][1], None, worker_id=master_id)
+    h.expect_rejected("мастер на это время занят", move(day, slots[-1]), master)
+    h.q("DELETE FROM bookings WHERE id = %s", (other,))
+    free_day = day + timedelta(days=1)
+    db.set_worker_day(master_id, free_day, "day_off")
+    h.expect_rejected("мастер в этот день не работает", move(free_day, slots[0]), master)
+    db.set_worker_day(master_id, free_day, None)
+    h.q("UPDATE bookings SET worker_id = NULL WHERE id = %s", (booking_id,))
+
+    # Закрытая запись не переносится
+    for status in ("cancelled", "completed"):
+        h.q("UPDATE bookings SET status = %s WHERE id = %s", (status, booking_id))
+        h.expect_rejected(f"запись «{status}»", move(day + timedelta(days=3), slots[0]), "нельзя")
+    h.check("дата и время закрытой записи те же", when()[:2] == start[:2], (start, when()))
+
+TESTS += [test_booking_reschedule_rejects]

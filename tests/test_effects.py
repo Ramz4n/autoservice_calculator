@@ -17,7 +17,7 @@ PLATES = ["Т301ТТ799", "Т302ТТ799", "Т303ТТ799", "Т304ТТ799", "Т305
           "Т333ТТ799", "Т334ТТ799", "Т335ТТ799", "Т336ТТ799",
           "Т337ТТ799", "Т338ТТ799", "Т339ТТ799", "Т340ТТ799", "Т341ТТ799",
           "Т342ТТ799", "Т343ТТ799", "Т344ТТ799", "Т345ТТ799", "Т346ТТ799",
-          "Т347ТТ799", "Т348ТТ799", "Т349ТТ799", "Т350ТТ799", "Т351ТТ799"]
+          "Т347ТТ799", "Т348ТТ799", "Т349ТТ799", "Т350ТТ799", "Т351ТТ799", "Т360ТТ799"]
 PHONES = ["+79000000301", "+79000000302", "+79000000303", "+79000000304", "+79000000305", "+79000000306",
           "+79000000307", "+79000000308", "+79000000309", "+79000000310", "+79000000311", "+79000000312",
           "+79000000313", "+79000000314", "+79000000315", "+79000000316", "+79000000317", "+79000000318",
@@ -29,7 +29,7 @@ PHONES = ["+79000000301", "+79000000302", "+79000000303", "+79000000304", "+7900
           "+79000000336", "+79000000337", "+79000000338", "+79000000339",
           "+79000000340", "+79000000341", "+79000000342", "+79000000343", "+79000000344",
           "+79000000345", "+79000000346", "+79000000347", "+79000000348", "+79000000349",
-          "+79000000350", "+79000000351", "+79000000352", "+79000000353", "+79000000354"]
+          "+79000000350", "+79000000351", "+79000000352", "+79000000353", "+79000000354", "+79000000360"]
 MASTER = "Тест Мастер"
 STAFF_POSITION, STAFF = "Тест-администратор", "Тест Админ"   # должность НЕ «с машинами»
 
@@ -2624,3 +2624,52 @@ TESTS = [test_work_salary_and_statistics, test_bonus_finances_profit, test_two_w
          test_warehouse_edit_dates_paid_delete, test_warehouse_order_money, test_warehouse_goto_and_lists,
          test_booking_vin_custom_time_to_work, test_tires_menus_follow_changes,
          test_warehouse_english_ui, test_bookings_master_from_work]
+
+
+def test_booking_reschedule_keeps_work(h):
+    """Перенос записи «в работе» на другой день: меняются только дата и время записи; работа (дата, сумма,
+    мастер) та же; после «Выполнено» зарплата попадает в день выполнения, как без переноса"""
+    app = h.app
+    slots = h.m.booking_time_slots()
+    h.booking_form("т360тт799", "Kia", "Rio", "9000000360", "Тест Перенос Работы", time=slots[0])
+    booking = h.q("SELECT b.id FROM bookings b JOIN client_cars cc ON cc.id = b.car_id "
+                  "WHERE cc.car_number = 'Т360ТТ799'")
+    if not h.check("запись создана", booking, booking):
+        return
+    booking_id = booking[0][0]
+    app.switch_tab("works")
+    app.clear_work_form()
+    app.open_booking_in_add_work(booking_id)
+    h.root.update()
+    app.refresh_workers_combo()
+    app.worker_combo.set(list(app.workers_data)[0])
+    h.add_work_item("Тест работа переноса", 2000)
+    app.add_work()
+    h.root.update()
+    work_sql = "SELECT id, work_date, amount, worker_id, completed_at FROM works WHERE booking_id = %s"
+    work = h.q(work_sql, (booking_id,))
+    if not h.check("работа по записи, запись «в работе»", len(work) == 1 and h.q(
+            "SELECT status FROM bookings WHERE id = %s", (booking_id,))[0][0] == "in_progress", work):
+        return
+
+    new_day = date.today() + timedelta(days=5)
+    h.check("запись «в работе» переносится",
+            app._reschedule_booking(booking_id, new_day, slots[-1]), h.dialogs[-3:])
+    h.check("дата записи - новая, статус «в работе»",
+            h.q("SELECT booking_date, booking_time, status FROM bookings WHERE id = %s", (booking_id,))[0] ==
+            (new_day, slots[-1], "in_progress"))
+    h.check("работа не изменилась (дата, сумма, мастер, не выполнена)", h.q(work_sql, (booking_id,)) == work,
+            (work, h.q(work_sql, (booking_id,))))
+
+    app.get_selected_booking_id = lambda: booking_id
+    try:
+        app.mark_booking_completed()
+    finally:
+        del app.get_selected_booking_id
+    h.root.update()
+    done = h.q("SELECT completed_at FROM works WHERE booking_id = %s", (booking_id,))
+    h.check("после «Выполнено» работа - в зарплату сегодняшним днём", done and done[0][0] == date.today(), done)
+    h.check("выполненную запись больше не перенести",
+            not app._reschedule_booking(booking_id, new_day + timedelta(days=1), slots[0]))
+
+TESTS += [test_booking_reschedule_keeps_work]

@@ -8602,6 +8602,7 @@ class AutoServiceApp(TireStorageMixin):
         menu = self.bookings_context_menu
         menu.add_command(label="  🔧  " + self.tr("bookings.ctx_start_work"), command=self.start_work_from_booking)
         menu.add_command(label="  ✎  " + self.tr("bookings.ctx_edit_order"), command=self.edit_booking_in_add_work)
+        menu.add_command(label="  📅  " + self.tr("bookings.ctx_reschedule"), command=self.reschedule_booking_dialog)
         menu.add_separator()
         menu.add_command(label="  📋  " + self.tr("bookings.ctx_info"), command=self.show_booking_info)
         menu.add_command(label="  👤  " + self.tr("bookings.ctx_client_info"), command=self.show_client_info)
@@ -9014,6 +9015,159 @@ class AutoServiceApp(TireStorageMixin):
             self.db.update_booking_status(booking_id, "cancelled")
             self.refresh_bookings()
             messagebox.showinfo(self.tr("common.success"), self.tr("bookings.msg_cancelled"))
+
+    def reschedule_booking_dialog(self):
+        """ПКМ → «Перенести на другой день»: окно с новой датой и временем записи"""
+        booking_id = self.get_selected_booking_id()
+        if not booking_id:
+            return
+        booking = self.db.get_booking_by_id(booking_id)
+        if not booking:
+            return
+        if booking.get("status") not in ("waiting", "in_progress"):
+            status_key = {"completed": "bookings.status_completed", "cancelled": "bookings.status_cancelled"}
+            messagebox.showwarning(self.tr("common.attention"), self.tr(
+                "bookings.msg_reschedule_closed",
+                status=self.tr(status_key.get(booking.get("status"), "bookings.status_completed"))))
+            return
+
+        old_date = booking.get("booking_date")
+        if isinstance(old_date, datetime):
+            old_date = old_date.date()
+        old_time = str(booking.get("booking_time") or "").strip()
+        old_date_str = old_date.strftime("%d.%m.%Y") if isinstance(old_date, date) else str(old_date or "")
+
+        dialog = ctk.CTkToplevel(self.root)
+        dialog.title(self.tr("bookings.reschedule_title"))
+        dialog.transient(self.root)
+        dialog.resizable(False, False)
+        self.reschedule_window = dialog   # для тестов
+
+        who = " · ".join(x for x in (self.display_name(booking.get("full_name")),
+                                     " ".join(str(booking.get("car_info") or "").split())) if x)
+        if who:
+            ctk.CTkLabel(dialog, text=who, font=("Arial", 14, "bold"), wraplength=380).pack(
+                padx=20, pady=(16, 2), anchor="w")
+        ctk.CTkLabel(dialog, text=self.tr("bookings.reschedule_current", date=old_date_str, time=old_time),
+                     font=("Arial", 13), text_color="#546e7a").pack(padx=20, pady=(0 if who else 16, 10), anchor="w")
+
+        row = ctk.CTkFrame(dialog, fg_color="transparent")
+        row.pack(padx=20, pady=(0, 6), fill=tk.X)
+        ctk.CTkLabel(row, text=self.tr("bookings.reschedule_date") + ":", font=("Arial", 13)).grid(
+            row=0, column=0, sticky="w", pady=4)
+        date_entry = DateEntry(row, width=12, background='#1f538d', foreground='white', borderwidth=2,
+                               date_pattern='dd.mm.yyyy', locale='ru_RU', mindate=date.today(), font=("Arial", 13))
+        start = old_date if isinstance(old_date, date) and old_date >= date.today() else date.today()
+        date_entry.set_date(start)
+        date_entry.grid(row=0, column=1, sticky="w", padx=(10, 0), pady=4, ipady=3)
+        ctk.CTkLabel(row, text=self.tr("bookings.reschedule_time") + ":", font=("Arial", 13)).grid(
+            row=1, column=0, sticky="w", pady=4)
+        slots = booking_time_slots()
+        time_combo = ctk.CTkComboBox(row, values=slots, width=110, font=("Arial", 13))
+        time_combo.set(old_time or (slots[0] if slots else ""))
+        time_combo.grid(row=1, column=1, sticky="w", padx=(10, 0), pady=4)
+
+        def on_save():
+            try:
+                new_date = date_entry.get_date()
+            except Exception:
+                messagebox.showerror(self.tr("common.error"), self.tr("bookings.msg_invalid_date"), parent=dialog)
+                return
+            if self._reschedule_booking(booking_id, new_date, time_combo.get(), parent=dialog):
+                dialog.destroy()
+
+        buttons = ctk.CTkFrame(dialog, fg_color="transparent")
+        buttons.pack(pady=(10, 16))
+        ctk.CTkButton(buttons, text=self.tr("bookings.reschedule_btn"), command=on_save, width=130,
+                      fg_color="#1f538d").pack(side=tk.LEFT, padx=8)
+        ctk.CTkButton(buttons, text=self.tr("common.cancel"), command=dialog.destroy, width=130,
+                      fg_color="gray").pack(side=tk.LEFT, padx=8)
+        dialog.bind("<Escape>", lambda e: dialog.destroy())
+        dialog.after(50, lambda: (dialog.winfo_exists() and (dialog.grab_set(), dialog.focus_force())))
+
+    def _reschedule_booking(self, booking_id, new_date, time_text, parent=None):
+        """Проверить и перенести запись на new_date, time_text. Отказ - предупреждение и False, база не меняется.
+        Работы записи (их даты, зарплата, доход) не трогаются"""
+        attention = self.tr("common.attention")
+        booking = self.db.get_booking_by_id(booking_id)
+        if not booking:
+            return False
+        if booking.get("status") not in ("waiting", "in_progress"):
+            status_key = {"completed": "bookings.status_completed", "cancelled": "bookings.status_cancelled"}
+            messagebox.showwarning(attention, self.tr(
+                "bookings.msg_reschedule_closed",
+                status=self.tr(status_key.get(booking.get("status"), "bookings.status_completed"))), parent=parent)
+            return False
+        try:
+            time_str = parse_time(time_text, allow_empty=False)
+        except ValueError:
+            messagebox.showwarning(attention, self.tr("bookings.msg_reschedule_bad_time"), parent=parent)
+            return False
+        if isinstance(new_date, datetime):
+            new_date = new_date.date()
+        now = datetime.now()
+        if new_date < now.date() or (new_date == now.date() and time_str <= now.strftime("%H:%M")):
+            messagebox.showwarning(attention, self.tr("bookings.msg_reschedule_past"), parent=parent)
+            return False
+        date_str = new_date.strftime("%d.%m.%Y")
+        old_date = booking.get("booking_date")
+        if isinstance(old_date, datetime):
+            old_date = old_date.date()
+        if old_date == new_date and str(booking.get("booking_time") or "").strip() == time_str:
+            messagebox.showwarning(attention, self.tr("bookings.msg_reschedule_same", date=date_str, time=time_str),
+                                   parent=parent)
+            return False
+
+        # Мастер записи: в новый день должен работать и на новое время быть свободен
+        master_id = booking.get("worker_id")
+        if master_id:
+            master_name = self.display_name(booking.get("worker_name"))
+            kind = self.db.get_worker_schedule(new_date, new_date).get(master_id, {}).get(new_date)
+            if kind:
+                messagebox.showwarning(attention, self.tr(
+                    "bookings.master_absent_warning", name=master_name, date=date_str,
+                    kind=self.staff_kind_label(kind).lower()), parent=parent)
+                return False
+            busy = self.db.worker_busy_booking(master_id, new_date, time_str)
+            if busy and busy["id"] != booking_id:
+                car = " ".join(x for x in (busy["brand"], busy["model"], busy["car_number"]) if x)
+                messagebox.showwarning(attention, self.tr(
+                    "bookings.msg_master_busy", name=master_name, date=date_str, time=time_str,
+                    booking=(busy["client_name"] or "—") + (f" — {car}" if car else "")), parent=parent)
+                return False
+
+        # Эта же машина уже записана на новое время другой записью
+        car_number = str(booking.get("car_number") or "").strip().upper()
+        existing = self.db.get_bookings_at_time(new_date, time_str)
+        if car_number:
+            for other in existing:
+                if other['car_number'].strip().upper() == car_number:
+                    messagebox.showwarning(attention, self.tr(
+                        "bookings.msg_car_already_booked", car_number=car_number, date=date_str, time=time_str,
+                        client_name=other['client_name']), parent=parent)
+                    return False
+
+        # Мест на это время нет - спросить, как в «Записать клиента»
+        if not self.db.is_time_slot_available(new_date, time_str):
+            message = self.tr("bookings.msg_slot_busy_header", num_cars=len(existing))
+            for other in existing:
+                car_info = f"{other['brand']} {other['model']}" if other['brand'] else ""
+                message += f"• {other['car_number']}" + (f" ({car_info})" if car_info else "") + \
+                           f" - {other['client_name']}\n"
+            info = self.db.day_capacity(new_date)
+            if info["absent"]:
+                message += self.tr("bookings.msg_slot_busy_staff", working=info["working"], total=info["total"])
+            message += self.tr("bookings.msg_slot_busy_footer")
+            if not messagebox.askyesno(self.tr("bookings.dialog_slot_busy_title"), message, parent=parent):
+                return False
+
+        if not self.db.reschedule_booking(booking_id, new_date, time_str):
+            messagebox.showerror(self.tr("common.error"), self.tr("bookings.msg_reschedule_failed"), parent=parent)
+            return False
+        self.refresh_bookings()
+        messagebox.showinfo(self.tr("common.success"),
+                            self.tr("bookings.msg_rescheduled", date=date_str, time=time_str), parent=parent)
+        return True
 
     def delete_selected_booking(self):
         """Удалить выбранную запись"""
@@ -10396,9 +10550,13 @@ class AutoServiceApp(TireStorageMixin):
                 else:
                     self.bookings_context_menu.entryconfig(0, state="disabled")
 
+                # "Перенести" - только незакрытые записи (в ожидании, просроченные, в работе)
+                movable = bool(booking) and booking.get("status") in ("waiting", "in_progress")
+                self.bookings_context_menu.entryconfig(2, state="normal" if movable else "disabled")
+
                 # "Выполнено" доступно только если по записи уже есть хотя бы одна работа
                 has_work = bool(self.db.get_work_by_booking_id(int(booking_id)))
-                self.bookings_context_menu.entryconfig(7, state="normal" if has_work else "disabled")
+                self.bookings_context_menu.entryconfig(8, state="normal" if has_work else "disabled")
             self.bookings_context_menu.post(event.x_root, event.y_root)
 
     def start_work_from_booking(self):

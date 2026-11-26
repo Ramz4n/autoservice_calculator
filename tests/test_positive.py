@@ -6,12 +6,12 @@ from datetime import date, timedelta
 PLATES = ["Т101ТТ799", "Т102ТТ799", "Т103ТТ799", "Т104ТТ799", "Т105ТТ77", "Т105ТТ777", "Т106ТТ799", "Т107ТТ799", "Т108ТТ799",
           "Т140ТТ799", "Т141ТТ799", "Т142ТТ799", "Т143ТТ799", "Т144ТТ799", "Т145ТТ799", "Т146ТТ799", "Т147ТТ799",
           "Т148ТТ799", "Т149ТТ799", "Т150ТТ799", "Т151ТТ799", "Т152ТТ799", "Т153ТТ799",
-          "Т154ТТ799", "Т155ТТ799", "Т156ТТ799", "Т157ТТ799", "Т158ТТ799", "Т159ТТ799", "Т160ТТ799", "Т161ТТ799", "Т162ТТ799", "Т163ТТ799", "Т164ТТ799", "Т165ТТ799", "Т166ТТ799"]
+          "Т154ТТ799", "Т155ТТ799", "Т156ТТ799", "Т157ТТ799", "Т158ТТ799", "Т159ТТ799", "Т160ТТ799", "Т161ТТ799", "Т162ТТ799", "Т163ТТ799", "Т164ТТ799", "Т165ТТ799", "Т166ТТ799", "Т167ТТ799"]
 PHONES = ["+79000000101", "+79000000103", "+79000000104", "+79000000105", "+79000000106", "+79000000107", "+79000000108",
           "+79000000140", "+79000000141", "+79000000142", "+79000000143", "+79000000144", "+79000000145", "+79000000146", "+79000000147",
           "+79000000148", "+79000000149", "+79000000150", "+79000000151", "+79000000152", "+79000000153",
           "+79000000154", "+79000000155", "+79000000156", "+79000000157", "+79000000158", "+79000000159",
-          "+79000000160", "+79000000161", "+79000000163", "+79000000164", "+79000000165", "+79000000166"]
+          "+79000000160", "+79000000161", "+79000000163", "+79000000164", "+79000000165", "+79000000166", "+79000000167"]
 
 
 def prepare(h):
@@ -2570,3 +2570,54 @@ def test_backup_rotation(h):
 
 
 TESTS += [test_backup_schedule, test_backup_rotation]
+
+
+def test_booking_reschedule(h):
+    """«Записи» → ПКМ «Перенести на другой день»: в окне новая дата и время → запись на них,
+    машина, клиент, статус и мастер те же; новой записи нет"""
+    app = h.app
+    slots = h.m.booking_time_slots()
+    h.booking_form("т167тт799", "Kia", "Rio", "9000000167", "Тест Перенос", time=slots[0])
+    row = h.q("SELECT b.id, b.car_id, b.client_id, b.status, b.worker_id FROM bookings b "
+              "JOIN client_cars cc ON cc.id = b.car_id WHERE cc.car_number = 'Т167ТТ799'")
+    if not h.check("запись для переноса создана", len(row) == 1, row):
+        return
+    booking_id = row[0][0]
+    new_day, new_time = date.today() + timedelta(days=3), slots[-1]
+
+    app.switch_tab("bookings")
+    app.refresh_bookings()
+    tree = app.bookings_tree
+    item = next((i for i in tree.get_children() if str(tree.item(i, "values")[0]) == str(booking_id)), None)
+    if not h.check("запись есть в «Записях»", item):
+        return
+    tree.selection_set(item)
+    app.reschedule_booking_dialog()
+    h.root.update()
+    window = getattr(app, "reschedule_window", None)
+    if not h.check("окно «Перенести запись» открылось", window and window.winfo_exists()):
+        return
+    from tkcalendar import DateEntry
+    h.find_widgets(window, DateEntry)[0].set_date(new_day)
+    h.find_widgets(window, h.m.ctk.CTkComboBox)[0].set(new_time)
+    before = len(h.dialogs)
+    h.find_button(window, app.tr("bookings.reschedule_btn")).invoke()
+    h.root.update()
+    after = h.q("SELECT booking_date, booking_time, car_id, client_id, status, worker_id FROM bookings WHERE id = %s",
+                (booking_id,))
+    h.check("дата и время записи - новые", after and after[0][:2] == (new_day, new_time), after)
+    h.check("машина, клиент, статус, мастер - те же", after and after[0][2:] == row[0][1:], (row, after))
+    h.check("новой записи не появилось", h.q("SELECT COUNT(*) FROM bookings WHERE car_id = %s",
+                                             (row[0][1],))[0][0] == 1)
+    h.check("сообщение «перенесена»", any(d[0] == "showinfo" for d in h.dialogs_since(before)), h.dialogs_since(before))
+    h.check("окно закрылось", not window.winfo_exists())
+    item = next((i for i in tree.get_children() if str(tree.item(i, "values")[0]) == str(booking_id)), None)
+    h.check("в «Записях» - новая дата и время", item and tree.item(item, "values")[2:4] ==
+            (new_day.strftime("%d.%m.%Y"), new_time), item and tree.item(item, "values"))
+    # Своё время (не из списка) - тоже можно
+    h.check("перенос на своё время 9.15 → 09:15",
+            app._reschedule_booking(booking_id, new_day, "9.15") and
+            h.q("SELECT booking_time FROM bookings WHERE id = %s", (booking_id,))[0][0] == "09:15")
+    h.state["reschedule_booking"] = booking_id
+
+TESTS += [test_booking_reschedule]
