@@ -746,6 +746,7 @@
     "backup.browse": "Browse...",
     "backup.auto_label": "Also copy to the cloud folder (once a day and when the program is closed)",
     "backup.status": "Last backup: {last}   •   copies stored: {count}",
+    "backup.size_estimate": "Latest ZIP size: {size}   •   168 copies of this size would use ≈ {estimate}",
     "backup.last_never": "never done yet",
     "backup.now": "Back up now",
     "backup.now_success": "Backup created successfully.",

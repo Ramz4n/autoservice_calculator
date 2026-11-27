@@ -746,6 +746,7 @@
     "backup.browse": "Pregledaj...",
     "backup.auto_label": "Takođe kopiraj u fasciklu u oblaku (jednom dnevno i pri zatvaranju programa)",
     "backup.status": "Poslednja kopija: {last}   •   sačuvano kopija: {count}",
+    "backup.size_estimate": "Veličina poslednjeg ZIP-a: {size}   •   168 takvih kopija zauzelo bi ≈ {estimate}",
     "backup.last_never": "još nije napravljena",
     "backup.now": "Napravi kopiju sada",
     "backup.now_success": "Kopija je uspešno napravljena.",

@@ -7432,7 +7432,7 @@ class AutoServiceApp(TireStorageMixin):
             return
         settings = self.load_settings()
         last = settings.get('backup_last')
-        count = len(backup_module.list_backups(LOCAL_BACKUP_DIR))
+        backups = backup_module.list_backups(LOCAL_BACKUP_DIR)
 
         if last:
             try:
@@ -7442,7 +7442,27 @@ class AutoServiceApp(TireStorageMixin):
         else:
             last_str = self.tr("backup.last_never")
 
-        self._backup_status_label.configure(text=self.tr("backup.status", last=last_str, count=count))
+        status = self.tr("backup.status", last=last_str, count=len(backups))
+        if backups:
+            try:
+                size = os.path.getsize(backups[0])
+            except OSError:
+                pass
+            else:
+                status += "\n" + self.tr(
+                    "backup.size_estimate",
+                    size=self._format_backup_size(size),
+                    estimate=self._format_backup_size(size * 168),
+                )
+        self._backup_status_label.configure(text=status)
+
+    @staticmethod
+    def _format_backup_size(size):
+        for unit in ("B", "KB", "MB"):
+            if size < 1000:
+                return f"{size:.2f}".rstrip("0").rstrip(".") + f" {unit}"
+            size /= 1000
+        return f"{size:.2f}".rstrip("0").rstrip(".") + " GB"
 
     def _do_backup_now(self, silent: bool = False, include_cloud: bool = True,
                        prefix: str = backup_module.BACKUP_FILE_PREFIX, keep: int = backup_module.DAILY_KEEP,

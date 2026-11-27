@@ -746,6 +746,7 @@
     "backup.browse": "Ընտրել...",
     "backup.auto_label": "Նաև պատճենել ամպային պանակում (օրական մեկ անգամ և ծրագիրը փակելիս)",
     "backup.status": "Վերջին պահուստը՝ {last}   •   պահվում է պատճեն՝ {count}",
+    "backup.size_estimate": "Վերջին ZIP-ի չափը՝ {size}   •   168 նման պատճենը կզբաղեցնի ≈ {estimate}",
     "backup.last_never": "դեռ չի արվել",
     "backup.now": "Պահուստավորել հիմա",
     "backup.now_success": "Պահուստը հաջողությամբ ստեղծվեց։",

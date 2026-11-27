@@ -739,6 +739,7 @@
     "backup.browse": "Обзор...",
     "backup.auto_label": "Также копировать в облачную папку (раз в сутки и при закрытии программы)",
     "backup.status": "Последняя копия: {last}   •   хранится копий: {count}",
+    "backup.size_estimate": "Размер последнего ZIP: {size}   •   168 таких копий займут ≈ {estimate}",
     "backup.last_never": "ещё не делалась",
     "backup.now": "Сделать копию сейчас",
     "backup.now_success": "Копия успешно создана.",
