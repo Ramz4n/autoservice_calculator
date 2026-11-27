@@ -32,7 +32,7 @@ from dotenv import load_dotenv
 from database import Database
 import web_sync
 from plates import plate_problem, plate_may_continue, PLATE_EXAMPLE
-from car_catalog import CarAutocomplete, catalog_car_names
+from car_catalog import SKIP_KEYS, CarAutocomplete, catalog_car_names
 from input_rules import (parse_money, parse_quantity, parse_percent, parse_time, format_time_typing, MONEY_MAX,
                          QUANTITY_MAX)
 from i18n import I18n, SUPPORTED_LANGUAGES
@@ -6782,8 +6782,15 @@ class AutoServiceApp(TireStorageMixin):
         model_frame.pack(fill=tk.X, pady=10)
 
         ctk.CTkLabel(model_frame, text=self.tr("bookings.add_window_brand")).pack(side=tk.LEFT, padx=5)
-        self.brand_combo = ctk.CTkComboBox(model_frame, width=250, fg_color="white", text_color="black", button_color="#0078d7", button_hover_color="#005a9e")
+        self.brand_combo = ctk.CTkComboBox(model_frame, width=250, fg_color="white", text_color="black", button_color="#0078d7", button_hover_color="#005a9e",
+                                          command=self.set_catalog_brand)
         self.brand_combo.pack(side=tk.LEFT, padx=5)
+        self.catalog_brand_suggestions = self.works_popup_listbox(main_frame)
+        self.brand_combo.bind("<KeyRelease>", self.filter_catalog_brands)
+        self.brand_combo.bind("<FocusOut>", self.hide_catalog_brand_suggestions)
+        self.brand_combo.bind("<Escape>", lambda event: self.hide_popup(self.catalog_brand_suggestions))
+        self.brand_combo.bind("<Return>", self.select_catalog_brand)
+        self.catalog_brand_suggestions.bind("<Button-1>", self.select_catalog_brand)
 
         ctk.CTkLabel(model_frame, text=self.tr("bookings.add_window_model")).pack(side=tk.LEFT, padx=5)
         self.model_name_entry = ctk.CTkEntry(model_frame, width=200, fg_color="white", text_color="black")
@@ -6799,7 +6806,7 @@ class AutoServiceApp(TireStorageMixin):
         left_frame.pack(side=tk.LEFT, padx=5)
 
         ctk.CTkLabel(left_frame, text=self.tr("cars.brands_label"), anchor="w").pack(anchor=tk.W)
-        self.brands_listbox = tk.Listbox(left_frame, height=15, width=35)
+        self.brands_listbox = tk.Listbox(left_frame, height=15, width=35, exportselection=False)
         self.brands_listbox.pack()
         self.brands_listbox.bind('<<ListboxSelect>>', self.on_brand_listbox_select)
         ctk.CTkButton(left_frame, text=self.tr("cars.delete_brand_btn"), command=self.delete_brand, width=250, fg_color="red", hover_color="darkred").pack(pady=5)
@@ -6821,28 +6828,80 @@ class AutoServiceApp(TireStorageMixin):
         brands = self.db.get_all_car_brands()
         self.brands_data = {brand[1]: brand[0] for brand in brands}
 
-        for brand_name in sorted(self.brands_data.keys()):
+        self.catalog_brands = sorted(self.brands_data)
+        for brand_name in self.catalog_brands:
             self.brands_listbox.insert(tk.END, brand_name)
 
-        # Обновить комбобокс
-        sorted_brands = sorted(self.brands_data.keys())
-        self.brand_combo.configure(values=sorted_brands)
+        self.brand_combo.configure(values=self.catalog_brands)
+        current_brand = self.brand_combo.get()
+        if current_brand not in self.brands_data:
+            current_brand = self.catalog_brands[0] if self.catalog_brands else ""
+        self.set_catalog_brand(current_brand)
 
-        # Установить первую марку по умолчанию
-        if sorted_brands:
-            self.brand_combo.set(sorted_brands[0])
+    def filter_catalog_brands(self, event):
+        if event.keysym in SKIP_KEYS:
+            return
+        typed_name = self.brand_combo.get().strip()
+        query = typed_name.casefold()
+        suggestions = self.catalog_brand_suggestions
+        suggestions.delete(0, tk.END)
+        matches = sorted(
+            (name for name in self.brands_data if query and query in name.casefold()),
+            key=lambda name: (name.casefold() != query, not name.casefold().startswith(query), name.casefold()),
+        )
+        if matches and matches != [typed_name]:
+            suggestions.insert(tk.END, *matches)
+            self.place_popup(suggestions, self.brand_combo)
+        else:
+            self.hide_popup(suggestions)
+
+    def hide_catalog_brand_suggestions(self, event):
+        suggestions = self.catalog_brand_suggestions
+        if self.brand_combo.focus_get() not in (suggestions, suggestions.popup_scrollbar):
+            self.hide_popup(suggestions)
+
+    def select_catalog_brand(self, event):
+        suggestions = self.catalog_brand_suggestions
+        if not suggestions.popup_frame.winfo_ismapped():
+            return
+        if event.widget is suggestions:
+            index = suggestions.nearest(event.y)
+            row = suggestions.bbox(index)
+            if row is None or not row[1] <= event.y < row[1] + row[3]:
+                return
+            name = suggestions.get(index)
+        else:
+            name = self.brand_combo.get().strip()
+            if name not in self.brands_data:
+                name = suggestions.get(0)
+        self.set_catalog_brand(name)
+        self.model_name_entry.focus_set()
+        return "break"
+
+    def set_catalog_brand(self, brand_name):
+        self.hide_popup(self.catalog_brand_suggestions)
+        self.brand_combo.set(brand_name)
+        self.brands_listbox.selection_clear(0, tk.END)
+        if brand_name in self.brands_data:
+            index = self.catalog_brands.index(brand_name)
+            self.brands_listbox.selection_set(index)
+            self.brands_listbox.see(index)
+        self.on_brand_listbox_select(None)
 
     def on_brand_listbox_select(self, event):
         """Обработчик выбора марки"""
         selection = self.brands_listbox.curselection()
+        self.models_listbox.delete(0, tk.END)
+        self.models_data = {}
         if not selection:
             return
 
         brand_name = self.brands_listbox.get(selection[0])
+        self.brand_combo.set(brand_name)
+        self.hide_popup(self.catalog_brand_suggestions)
         brand_id = self.brands_data[brand_name]
 
         # Загружаем модели
-        self.models_listbox.delete(0, tk.END)
         models = self.db.get_car_models_by_brand(brand_id)
         self.models_data = {model[1]: model[0] for model in models}
 
@@ -6865,7 +6924,8 @@ class AutoServiceApp(TireStorageMixin):
 
     def add_model(self):
         """Добавить модель"""
-        if not self.brand_combo.get():
+        brand_name = self.brand_combo.get().strip()
+        if brand_name not in self.brands_data:
             messagebox.showwarning(self.tr("common.attention"), self.tr("cars.msg_select_brand"))
             return
 
@@ -6874,14 +6934,14 @@ class AutoServiceApp(TireStorageMixin):
             messagebox.showwarning(self.tr("common.attention"), self.tr("cars.msg_enter_model_name"))
             return
 
-        brand_id = self.brands_data[self.brand_combo.get()]
+        brand_id = self.brands_data[brand_name]
 
         if self.db.add_car_model(brand_id, model_name):
             messagebox.showinfo(self.tr("common.success"), self.tr("cars.msg_model_added", name=model_name))
             self.model_name_entry.delete(0, tk.END)
             # Обновляем список моделей если выбрана эта марка
             selection = self.brands_listbox.curselection()
-            if selection and self.brands_listbox.get(selection[0]) == self.brand_combo.get():
+            if selection and self.brands_listbox.get(selection[0]) == brand_name:
                 self.on_brand_listbox_select(None)
         else:
             messagebox.showerror(self.tr("common.error"), self.tr("cars.msg_model_exists_for_brand"))
@@ -6901,7 +6961,6 @@ class AutoServiceApp(TireStorageMixin):
             self.db.delete_car_brand(brand_id)
             messagebox.showinfo(self.tr("common.success"), self.tr("cars.msg_brand_deleted"))
             self.refresh_brands_list()
-            self.models_listbox.delete(0, tk.END)
 
     def delete_model(self):
         """Удалить модель"""

@@ -35,6 +35,7 @@ run_log.txt
 nul
 tgbot/подписки_Арсен.txt
 tgbot/инструкция_к_продакшену.txt
+Backup_drive
 
 # Автотесты: подробный лог последнего запуска
 tests/last_run.txt
